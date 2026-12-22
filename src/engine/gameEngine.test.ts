@@ -49,9 +49,9 @@ function createMemoryStorage(initial?: Record<string, string>): StorageLike {
   };
 }
 
-describe('civilCases data integrity (20 cases)', () => {
-  it('validates all 20 civil law cases with zero errors and balanced answers', () => {
-    expect(CIVIL_CASES).toHaveLength(20);
+describe('civilCases data integrity (35 cases)', () => {
+  it('validates all 35 civil law cases with zero errors and balanced answers', () => {
+    expect(CIVIL_CASES).toHaveLength(35);
     const result = validateCivilCases(CIVIL_CASES);
     expect(result.errors).toEqual([]);
     expect(result.valid).toBe(true);
@@ -60,10 +60,10 @@ describe('civilCases data integrity (20 cases)', () => {
     for (const item of CIVIL_CASES) {
       counts[item.correctChoiceId] += 1;
     }
-    expect(counts.A).toBeGreaterThanOrEqual(4);
-    expect(counts.B).toBeGreaterThanOrEqual(4);
-    expect(counts.C).toBeGreaterThanOrEqual(4);
-    expect(counts.D).toBeGreaterThanOrEqual(4);
+    expect(counts.A).toBeGreaterThanOrEqual(8);
+    expect(counts.B).toBeGreaterThanOrEqual(8);
+    expect(counts.C).toBeGreaterThanOrEqual(8);
+    expect(counts.D).toBeGreaterThanOrEqual(8);
   });
 
   it('rejects cases containing legal jargon or article numbers in question/choices', () => {
@@ -280,10 +280,10 @@ describe('gameEngine spaced repetition review queue & category filtering', () =>
   });
 
   it('filters cases accurately by category (민법총칙 / 채권총론 / 채권각론)', () => {
-    expect(filterCasesByCategory(CIVIL_CASES, '전체')).toHaveLength(20);
-    expect(filterCasesByCategory(CIVIL_CASES, '민법총칙')).toHaveLength(10);
-    expect(filterCasesByCategory(CIVIL_CASES, '채권총론')).toHaveLength(5);
-    expect(filterCasesByCategory(CIVIL_CASES, '채권각론')).toHaveLength(5);
+    expect(filterCasesByCategory(CIVIL_CASES, '전체')).toHaveLength(35);
+    expect(filterCasesByCategory(CIVIL_CASES, '민법총칙')).toHaveLength(13);
+    expect(filterCasesByCategory(CIVIL_CASES, '채권총론')).toHaveLength(11);
+    expect(filterCasesByCategory(CIVIL_CASES, '채권각론')).toHaveLength(11);
   });
 
   it('returns due review cases based on explicit now timestamp and category', () => {
