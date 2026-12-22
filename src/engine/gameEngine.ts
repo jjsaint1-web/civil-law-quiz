@@ -1,15 +1,17 @@
 import type { CaseCategory, ChoiceId, CivilCase, HintStage } from '../data/civilCases';
 
-export const DEFAULT_INITIAL_COINS = 15;
 export const DEFAULT_BASE_QUESTION_SCORE = 100;
 export const DEFAULT_WRONG_ANSWER_PENALTY = 30;
 export const DEFAULT_MIN_QUESTION_SCORE = 20;
 
-export const REVIEW_INTERVAL_WRONG_MS = 10 * 60 * 1000; // 10분
-export const REVIEW_INTERVAL_HINT_MS = 24 * 60 * 60 * 1000; // 1일
-export const REVIEW_INTERVAL_CLEAN_MS = 3 * 24 * 60 * 60 * 1000; // 3일
+export const MAX_HINTS_PER_CASE = 3;
 
-export const STORAGE_VERSION = 1;
+export const REVIEW_INTERVAL_WRONG_MS = 10 * 60 * 1000; // 10분 (오답 1회 이상)
+export const REVIEW_INTERVAL_HINT_MULTI_MS = 24 * 60 * 60 * 1000; // 1일 (힌트 2~3단계)
+export const REVIEW_INTERVAL_HINT_ONE_MS = 2 * 24 * 60 * 60 * 1000; // 2일 (힌트 1단계만)
+export const REVIEW_INTERVAL_CLEAN_MS = 5 * 24 * 60 * 60 * 1000; // 5일 × 연속 횟수 (최대 4배)
+
+export const STORAGE_VERSION = 2;
 
 export type CategoryFilter = '전체' | CaseCategory;
 export const CATEGORY_FILTERS: readonly CategoryFilter[] = [
@@ -23,16 +25,16 @@ export type PlayMode = 'continue' | 'review_due' | 'wrong_only';
 
 export type GamePhase = 'playing' | 'resolved' | 'summary';
 
+export type ReviewTier = 'perfect' | 'normal' | 'weak' | 'intensive';
+
 export type HintUnlockStatus =
   | 'unlocked'
   | 'already_unlocked'
-  | 'insufficient_coins'
   | 'locked_previous_stage'
   | 'invalid_stage'
   | 'not_playing';
 
 export interface GameConfig {
-  readonly initialCoins: number;
   readonly baseQuestionScore: number;
   readonly wrongAnswerPenalty: number;
   readonly minQuestionScore: number;
@@ -41,14 +43,22 @@ export interface GameConfig {
 export interface ReviewRecord {
   readonly nextReviewAt: number;
   readonly wrongCount: number;
+  readonly hintUsedCount: number;
+  readonly lastWrongAttempts: number;
+  readonly lastHintsUsed: number;
   readonly streak: number;
   readonly lastSolvedAt: number | null;
+}
+
+export interface LearningStatusCounts {
+  readonly perfect: number;
+  readonly normal: number;
+  readonly weak: number;
 }
 
 export interface PersistedProgress {
   readonly version: number;
   readonly totalScore: number;
-  readonly hintCoins: number;
   readonly totalHintsUsed: number;
   readonly solvedCaseIds: readonly string[];
   readonly wrongCaseIds: readonly string[];
@@ -74,7 +84,6 @@ export interface GameState {
   readonly categoryFilter: CategoryFilter;
   readonly playMode: PlayMode;
   readonly totalScore: number;
-  readonly hintCoins: number;
   readonly totalHintsUsed: number;
   readonly currentCasePotentialScore: number;
   readonly lastFeedback: string | null;
@@ -148,10 +157,6 @@ export function sanitizeNonNegativeInt(value: number, fallback: number): number 
 }
 
 export function normalizeConfig(partial?: Partial<GameConfig>): GameConfig {
-  const initialCoins = sanitizeNonNegativeInt(
-    partial?.initialCoins ?? DEFAULT_INITIAL_COINS,
-    DEFAULT_INITIAL_COINS,
-  );
   const baseQuestionScore = sanitizeNonNegativeInt(
     partial?.baseQuestionScore ?? DEFAULT_BASE_QUESTION_SCORE,
     DEFAULT_BASE_QUESTION_SCORE,
@@ -167,21 +172,16 @@ export function normalizeConfig(partial?: Partial<GameConfig>): GameConfig {
   const minQuestionScore = Math.min(rawMinScore, baseQuestionScore);
 
   return {
-    initialCoins,
     baseQuestionScore,
     wrongAnswerPenalty,
     minQuestionScore,
   };
 }
 
-export function createEmptyPersistedProgress(
-  partialConfig?: Partial<GameConfig>,
-): PersistedProgress {
-  const config = normalizeConfig(partialConfig);
+export function createEmptyPersistedProgress(): PersistedProgress {
   return {
     version: STORAGE_VERSION,
     totalScore: 0,
-    hintCoins: config.initialCoins,
     totalHintsUsed: 0,
     solvedCaseIds: [],
     wrongCaseIds: [],
@@ -193,12 +193,57 @@ export function extractPersistedProgress(state: GameState): PersistedProgress {
   return {
     version: STORAGE_VERSION,
     totalScore: sanitizeNonNegativeInt(state.totalScore, 0),
-    hintCoins: sanitizeNonNegativeInt(state.hintCoins, 0),
     totalHintsUsed: sanitizeNonNegativeInt(state.totalHintsUsed, 0),
     solvedCaseIds: [...state.solvedCaseIds],
     wrongCaseIds: [...state.wrongCaseIds],
     reviewByCaseId: { ...state.reviewByCaseId },
   };
+}
+
+export function getReviewTier(record: ReviewRecord): ReviewTier {
+  if (record.lastWrongAttempts >= 1) {
+    return 'intensive';
+  }
+  if (record.lastHintsUsed >= 2) {
+    return 'weak';
+  }
+  if (record.lastHintsUsed === 1) {
+    return 'normal';
+  }
+  if (record.streak >= 1) {
+    return 'perfect';
+  }
+  if (record.wrongCount >= 1) {
+    return 'intensive';
+  }
+  if (record.hintUsedCount >= 2) {
+    return 'weak';
+  }
+  if (record.hintUsedCount === 1) {
+    return 'normal';
+  }
+  return 'perfect';
+}
+
+export function getLearningStatusCounts(
+  reviewByCaseId: Readonly<Record<string, ReviewRecord>>,
+): LearningStatusCounts {
+  let perfect = 0;
+  let normal = 0;
+  let weak = 0;
+
+  for (const record of Object.values(reviewByCaseId)) {
+    const tier = getReviewTier(record);
+    if (tier === 'perfect') {
+      perfect += 1;
+    } else if (tier === 'normal') {
+      normal += 1;
+    } else {
+      weak += 1;
+    }
+  }
+
+  return { perfect, normal, weak };
 }
 
 export function calculateNextReview(
@@ -208,28 +253,71 @@ export function calculateNextReview(
 ): ReviewRecord {
   const safeNow = sanitizeNonNegativeInt(now, 0);
   const prevWrongCount = sanitizeNonNegativeInt(prev?.wrongCount ?? 0, 0);
+  const prevHintUsedCount = Math.min(
+    MAX_HINTS_PER_CASE,
+    sanitizeNonNegativeInt(prev?.hintUsedCount ?? 0, 0),
+  );
   const prevStreak = sanitizeNonNegativeInt(prev?.streak ?? 0, 0);
-  const wrongAttempts = sanitizeNonNegativeInt(outcome.wrongAttempts, 0);
-  const hintsUsed = sanitizeNonNegativeInt(outcome.hintsUsed, 0);
 
-  if (wrongAttempts === 0 && hintsUsed === 0) {
-    const nextStreak = prevStreak + 1;
-    const multiplier = Math.min(nextStreak, 4);
+  const wrongAttempts = sanitizeNonNegativeInt(outcome.wrongAttempts, 0);
+  const hintsUsed = Math.min(
+    MAX_HINTS_PER_CASE,
+    sanitizeNonNegativeInt(outcome.hintsUsed, 0),
+  );
+  const nextHintUsedCount = Math.min(
+    MAX_HINTS_PER_CASE,
+    Math.max(prevHintUsedCount, hintsUsed),
+  );
+
+  // 1) 오답 1회 이상 -> 10분 (집중 복습)
+  if (wrongAttempts >= 1) {
     return {
-      nextReviewAt: safeNow + REVIEW_INTERVAL_CLEAN_MS * multiplier,
-      wrongCount: prevWrongCount,
-      streak: nextStreak,
+      nextReviewAt: safeNow + REVIEW_INTERVAL_WRONG_MS,
+      wrongCount: prevWrongCount + wrongAttempts,
+      hintUsedCount: nextHintUsedCount,
+      lastWrongAttempts: wrongAttempts,
+      lastHintsUsed: hintsUsed,
+      streak: 0,
       lastSolvedAt: safeNow,
     };
   }
 
-  const interval =
-    wrongAttempts > 0 ? REVIEW_INTERVAL_WRONG_MS : REVIEW_INTERVAL_HINT_MS;
+  // 2) 첫 시도 + 힌트 2~3단계 사용 -> 1일 (취약 쟁점)
+  if (hintsUsed >= 2) {
+    return {
+      nextReviewAt: safeNow + REVIEW_INTERVAL_HINT_MULTI_MS,
+      wrongCount: prevWrongCount,
+      hintUsedCount: nextHintUsedCount,
+      lastWrongAttempts: 0,
+      lastHintsUsed: hintsUsed,
+      streak: 0,
+      lastSolvedAt: safeNow,
+    };
+  }
 
+  // 3) 첫 시도 + 힌트 1단계만 사용 -> 2일 (보통)
+  if (hintsUsed === 1) {
+    return {
+      nextReviewAt: safeNow + REVIEW_INTERVAL_HINT_ONE_MS,
+      wrongCount: prevWrongCount,
+      hintUsedCount: nextHintUsedCount,
+      lastWrongAttempts: 0,
+      lastHintsUsed: 1,
+      streak: 0,
+      lastSolvedAt: safeNow,
+    };
+  }
+
+  // 4) 첫 시도 + 무힌트 정답 -> 5일 × 연속 횟수 (최대 4배)
+  const nextStreak = prevStreak + 1;
+  const multiplier = Math.min(nextStreak, 4);
   return {
-    nextReviewAt: safeNow + interval,
-    wrongCount: prevWrongCount + wrongAttempts,
-    streak: 0,
+    nextReviewAt: safeNow + REVIEW_INTERVAL_CLEAN_MS * multiplier,
+    wrongCount: prevWrongCount,
+    hintUsedCount: prevHintUsedCount,
+    lastWrongAttempts: 0,
+    lastHintsUsed: 0,
+    streak: nextStreak,
     lastSolvedAt: safeNow,
   };
 }
@@ -263,9 +351,17 @@ export function getDueReviewCases(
       );
     })
     .sort((a, b) => {
-      const aTime = reviewByCaseId[a.id]?.nextReviewAt ?? 0;
-      const bTime = reviewByCaseId[b.id]?.nextReviewAt ?? 0;
-      return aTime - bTime;
+      const aRec = reviewByCaseId[a.id];
+      const bRec = reviewByCaseId[b.id];
+      const wrongDiff = (bRec?.wrongCount ?? 0) - (aRec?.wrongCount ?? 0);
+      if (wrongDiff !== 0) {
+        return wrongDiff;
+      }
+      const hintDiff = (bRec?.hintUsedCount ?? 0) - (aRec?.hintUsedCount ?? 0);
+      if (hintDiff !== 0) {
+        return hintDiff;
+      }
+      return (aRec?.nextReviewAt ?? 0) - (bRec?.nextReviewAt ?? 0);
     });
 }
 
@@ -441,9 +537,6 @@ export function createInitialGameState(
     categoryFilter: options?.categoryFilter ?? '전체',
     playMode: options?.playMode ?? 'continue',
     totalScore: persisted ? sanitizeNonNegativeInt(persisted.totalScore, 0) : 0,
-    hintCoins: persisted
-      ? sanitizeNonNegativeInt(persisted.hintCoins, config.initialCoins)
-      : config.initialCoins,
     totalHintsUsed: persisted
       ? sanitizeNonNegativeInt(persisted.totalHintsUsed, 0)
       : 0,
@@ -667,14 +760,6 @@ export function unlockHint(state: GameState, stage: 1 | 2 | 3): HintUnlockResult
     return { state, status: 'locked_previous_stage', hint: null };
   }
 
-  const safeCoins = sanitizeNonNegativeInt(state.hintCoins, 0);
-  const safeCost = sanitizeNonNegativeInt(hint.cost, 1);
-
-  if (safeCoins < safeCost) {
-    return { state, status: 'insufficient_coins', hint: null };
-  }
-
-  const nextCoins = sanitizeNonNegativeInt(safeCoins - safeCost, 0);
   const nextHintsUsed = sanitizeNonNegativeInt(state.totalHintsUsed + 1, state.totalHintsUsed);
   const nextUnlockedStages = [...progress.unlockedHintStages, stage].sort(
     (a, b) => a - b,
@@ -682,7 +767,6 @@ export function unlockHint(state: GameState, stage: 1 | 2 | 3): HintUnlockResult
 
   const nextState: GameState = {
     ...state,
-    hintCoins: nextCoins,
     totalHintsUsed: nextHintsUsed,
     progressByCaseId: {
       ...state.progressByCaseId,

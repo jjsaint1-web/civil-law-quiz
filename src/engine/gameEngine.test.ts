@@ -7,7 +7,6 @@ import {
   createEmptyPersistedProgress,
   createInitialGameState,
   DEFAULT_BASE_QUESTION_SCORE,
-  DEFAULT_INITIAL_COINS,
   DEFAULT_MIN_QUESTION_SCORE,
   DEFAULT_WRONG_ANSWER_PENALTY,
   extractPersistedProgress,
@@ -15,12 +14,15 @@ import {
   getCurrentCase,
   getCurrentProgress,
   getDueReviewCases,
+  getLearningStatusCounts,
+  getReviewTier,
   getWrongCasesForReview,
   normalizeConfig,
   restartFromBeginning,
   restartWrongCasesOnly,
   REVIEW_INTERVAL_CLEAN_MS,
-  REVIEW_INTERVAL_HINT_MS,
+  REVIEW_INTERVAL_HINT_MULTI_MS,
+  REVIEW_INTERVAL_HINT_ONE_MS,
   REVIEW_INTERVAL_WRONG_MS,
   sanitizeNonNegativeInt,
   STORAGE_VERSION,
@@ -30,6 +32,7 @@ import {
 } from './gameEngine';
 import {
   clearProgress,
+  LEGACY_STORAGE_KEY_V1,
   loadProgress,
   saveProgress,
   STORAGE_KEY,
@@ -120,12 +123,10 @@ describe('gameEngine numeric guards (negative & NaN prevention)', () => {
 
   it('normalizes invalid config values without producing negative or NaN state', () => {
     const config = normalizeConfig({
-      initialCoins: -5,
       baseQuestionScore: Number.NaN,
       wrongAnswerPenalty: Number.POSITIVE_INFINITY,
       minQuestionScore: 9999,
     });
-    expect(config.initialCoins).toBe(0);
     expect(config.baseQuestionScore).toBe(DEFAULT_BASE_QUESTION_SCORE);
     expect(config.wrongAnswerPenalty).toBe(DEFAULT_WRONG_ANSWER_PENALTY);
     expect(config.minQuestionScore).toBe(config.baseQuestionScore);
@@ -133,7 +134,7 @@ describe('gameEngine numeric guards (negative & NaN prevention)', () => {
 });
 
 describe('gameEngine answer judgment & score floor', () => {
-  it('awards full potential score on first-try correct answer and transitions to resolved', () => {
+  it('awards full potential score on first-try clean answer and schedules 5-day review', () => {
     const now = 1_700_000_000_000;
     const state = createInitialGameState(CIVIL_CASES);
     const current = getCurrentCase(state)!;
@@ -148,6 +149,9 @@ describe('gameEngine answer judgment & score floor', () => {
     expect(result.state.reviewByCaseId[current.id]).toEqual({
       nextReviewAt: now + REVIEW_INTERVAL_CLEAN_MS,
       wrongCount: 0,
+      hintUsedCount: 0,
+      lastWrongAttempts: 0,
+      lastHintsUsed: 0,
       streak: 1,
       lastSolvedAt: now,
     });
@@ -192,7 +196,7 @@ describe('gameEngine answer judgment & score floor', () => {
     expect(res.state.totalScore).toBeGreaterThanOrEqual(0);
     state = res.state;
 
-    // Solving afterwards awards guaranteed minimum floor & schedules short review
+    // Solving afterwards awards guaranteed minimum floor & schedules 10-minute intensive review
     const solved = submitAnswer(state, current.correctChoiceId, now);
     expect(solved.outcome).toBe('correct');
     expect(solved.scoreDelta).toBe(DEFAULT_MIN_QUESTION_SCORE);
@@ -200,6 +204,7 @@ describe('gameEngine answer judgment & score floor', () => {
     expect(solved.state.reviewByCaseId[current.id]?.nextReviewAt).toBe(
       now + REVIEW_INTERVAL_WRONG_MS,
     );
+    expect(getReviewTier(solved.state.reviewByCaseId[current.id]!)).toBe('intensive');
   });
 
   it('ignores answers submitted outside playing phase', () => {
@@ -212,124 +217,156 @@ describe('gameEngine answer judgment & score floor', () => {
   });
 });
 
-describe('gameEngine hints (sequential unlock, no duplicate deduction, insufficient coins)', () => {
-  it('unlocks hints sequentially and prevents duplicate coin deduction', () => {
-    const state = createInitialGameState(CIVIL_CASES, { initialCoins: 5 });
+describe('gameEngine unlimited sequential hints & counting', () => {
+  it('allows opening all 3 hint stages sequentially without coin limits and prevents duplicate counting', () => {
+    const state = createInitialGameState(CIVIL_CASES);
 
     // Cannot skip stage 1
     const skipped = unlockHint(state, 2);
     expect(skipped.status).toBe('locked_previous_stage');
-    expect(skipped.state.hintCoins).toBe(5);
+    expect(skipped.state.totalHintsUsed).toBe(0);
 
     // Unlock stage 1
     const h1 = unlockHint(state, 1);
     expect(h1.status).toBe('unlocked');
     expect(h1.hint?.stage).toBe(1);
-    expect(h1.state.hintCoins).toBe(4);
     expect(h1.state.totalHintsUsed).toBe(1);
 
-    // Re-unlocking stage 1 does NOT deduct coins or increment usage
+    // Re-opening stage 1 does NOT increment usage
     const h1Again = unlockHint(h1.state, 1);
     expect(h1Again.status).toBe('already_unlocked');
     expect(h1Again.hint?.stage).toBe(1);
-    expect(h1Again.state.hintCoins).toBe(4);
     expect(h1Again.state.totalHintsUsed).toBe(1);
 
-    // Unlock stage 2
+    // Unlock stage 2 & 3 without any coin cap
     const h2 = unlockHint(h1Again.state, 2);
     expect(h2.status).toBe('unlocked');
-    expect(h2.state.hintCoins).toBe(3);
     expect(h2.state.totalHintsUsed).toBe(2);
-  });
 
-  it('blocks hint unlock when coins are insufficient and never goes negative', () => {
-    const state = createInitialGameState(CIVIL_CASES, { initialCoins: 0 });
-    const res = unlockHint(state, 1);
-    expect(res.status).toBe('insufficient_coins');
-    expect(res.hint).toBeNull();
-    expect(res.state.hintCoins).toBe(0);
-    expect(res.state.totalHintsUsed).toBe(0);
+    const h3 = unlockHint(h2.state, 3);
+    expect(h3.status).toBe('unlocked');
+    expect(h3.state.totalHintsUsed).toBe(3);
+    expect(getCurrentProgress(h3.state)?.unlockedHintStages).toEqual([1, 2, 3]);
   });
 });
 
-describe('gameEngine spaced repetition review queue & category filtering', () => {
-  it('computes long interval for clean first-try and short intervals for hint/wrong solves', () => {
+describe('gameEngine spaced repetition intervals, priority sorting & category filtering', () => {
+  it('computes 5d*streak (max 4x) / 2d / 1d / 10m intervals accurately', () => {
     const now = 1_700_000_000_000;
 
-    // Clean first-try without hints -> 3 days, streak 1
+    // 1) Clean first-try without hints -> 5 days, streak 1
     const clean1 = calculateNextReview(undefined, { wrongAttempts: 0, hintsUsed: 0 }, now);
     expect(clean1.nextReviewAt).toBe(now + REVIEW_INTERVAL_CLEAN_MS);
     expect(clean1.streak).toBe(1);
-    expect(clean1.wrongCount).toBe(0);
+    expect(getReviewTier(clean1)).toBe('perfect');
 
-    // Second clean solve -> 6 days, streak 2
-    const clean2 = calculateNextReview(clean1, { wrongAttempts: 0, hintsUsed: 0 }, now);
-    expect(clean2.nextReviewAt).toBe(now + REVIEW_INTERVAL_CLEAN_MS * 2);
-    expect(clean2.streak).toBe(2);
+    // 2) Streak caps multiplier at 4x (20 days)
+    const clean5 = calculateNextReview(
+      { ...clean1, streak: 4 },
+      { wrongAttempts: 0, hintsUsed: 0 },
+      now,
+    );
+    expect(clean5.nextReviewAt).toBe(now + REVIEW_INTERVAL_CLEAN_MS * 4);
+    expect(clean5.streak).toBe(5);
 
-    // Solved with hint -> 1 day, streak reset to 0
-    const hinted = calculateNextReview(clean2, { wrongAttempts: 0, hintsUsed: 1 }, now);
-    expect(hinted.nextReviewAt).toBe(now + REVIEW_INTERVAL_HINT_MS);
-    expect(hinted.streak).toBe(0);
+    // 3) First-try + 1 hint -> 2 days (보통)
+    const hint1 = calculateNextReview(undefined, { wrongAttempts: 0, hintsUsed: 1 }, now);
+    expect(hint1.nextReviewAt).toBe(now + REVIEW_INTERVAL_HINT_ONE_MS);
+    expect(hint1.hintUsedCount).toBe(1);
+    expect(hint1.streak).toBe(0);
+    expect(getReviewTier(hint1)).toBe('normal');
 
-    // Solved after wrong attempt -> 10 minutes, wrongCount accumulates
-    const wrong = calculateNextReview(hinted, { wrongAttempts: 2, hintsUsed: 0 }, now);
+    // 4) First-try + 2~3 hints -> 1 day (취약 쟁점)
+    const hint2 = calculateNextReview(hint1, { wrongAttempts: 0, hintsUsed: 3 }, now);
+    expect(hint2.nextReviewAt).toBe(now + REVIEW_INTERVAL_HINT_MULTI_MS);
+    expect(hint2.hintUsedCount).toBe(3);
+    expect(getReviewTier(hint2)).toBe('weak');
+
+    // 5) Wrong >= 1 -> 10 minutes (집중 복습)
+    const wrong = calculateNextReview(hint2, { wrongAttempts: 2, hintsUsed: 1 }, now);
     expect(wrong.nextReviewAt).toBe(now + REVIEW_INTERVAL_WRONG_MS);
     expect(wrong.wrongCount).toBe(2);
-    expect(wrong.streak).toBe(0);
+    expect(wrong.hintUsedCount).toBe(3);
+    expect(getReviewTier(wrong)).toBe('intensive');
+
+    // Learning status counts summary
+    const summary = getLearningStatusCounts({
+      'case-001': clean1,
+      'case-002': hint1,
+      'case-003': hint2,
+      'case-004': wrong,
+    });
+    expect(summary).toEqual({ perfect: 1, normal: 1, weak: 2 });
   });
 
-  it('filters cases accurately by category (민법총칙 / 채권총론 / 채권각론)', () => {
+  it('filters cases accurately by category (민법총칙 13 / 채권총론 11 / 채권각론 11)', () => {
     expect(filterCasesByCategory(CIVIL_CASES, '전체')).toHaveLength(35);
     expect(filterCasesByCategory(CIVIL_CASES, '민법총칙')).toHaveLength(13);
     expect(filterCasesByCategory(CIVIL_CASES, '채권총론')).toHaveLength(11);
     expect(filterCasesByCategory(CIVIL_CASES, '채권각론')).toHaveLength(11);
   });
 
-  it('returns due review cases based on explicit now timestamp and category', () => {
+  it('sorts due review cases by wrongCount desc, then hintUsedCount desc, then nextReviewAt asc', () => {
     const baseNow = 1_700_000_000_000;
     const persisted = {
       ...createEmptyPersistedProgress(),
-      solvedCaseIds: ['case-001', 'case-012'],
+      solvedCaseIds: ['case-001', 'case-002', 'case-003', 'case-004'],
       reviewByCaseId: {
         'case-001': {
-          nextReviewAt: baseNow + REVIEW_INTERVAL_WRONG_MS,
-          wrongCount: 1,
-          streak: 0,
-          lastSolvedAt: baseNow,
-        },
-        'case-012': {
-          nextReviewAt: baseNow + REVIEW_INTERVAL_CLEAN_MS,
+          nextReviewAt: baseNow - 5000,
           wrongCount: 0,
-          streak: 1,
+          hintUsedCount: 2,
+          lastWrongAttempts: 0,
+          lastHintsUsed: 2,
+          streak: 0,
+          lastSolvedAt: baseNow - 100000,
+        },
+        'case-002': {
+          nextReviewAt: baseNow - 1000,
+          wrongCount: 2,
+          hintUsedCount: 1,
+          lastWrongAttempts: 2,
+          lastHintsUsed: 1,
+          streak: 0,
+          lastSolvedAt: baseNow - 100000,
+        },
+        'case-003': {
+          nextReviewAt: baseNow - 2000,
+          wrongCount: 2,
+          hintUsedCount: 3,
+          lastWrongAttempts: 1,
+          lastHintsUsed: 3,
+          streak: 0,
+          lastSolvedAt: baseNow - 100000,
+        },
+        'case-004': {
+          nextReviewAt: baseNow + 999999, // not due yet
+          wrongCount: 5,
+          hintUsedCount: 3,
+          lastWrongAttempts: 5,
+          lastHintsUsed: 3,
+          streak: 0,
           lastSolvedAt: baseNow,
         },
       },
     };
 
-    // Immediately after solving: 0 due
-    expect(getDueReviewCases(CIVIL_CASES, persisted.reviewByCaseId, baseNow)).toHaveLength(0);
-
-    // 10 minutes later: case-001 (민법총칙) is due, case-012 (채권총론) is not
-    const after10m = baseNow + REVIEW_INTERVAL_WRONG_MS;
-    const dueAll = getDueReviewCases(CIVIL_CASES, persisted.reviewByCaseId, after10m, '전체');
-    expect(dueAll.map((c) => c.id)).toEqual(['case-001']);
-    expect(
-      getDueReviewCases(CIVIL_CASES, persisted.reviewByCaseId, after10m, '채권총론'),
-    ).toHaveLength(0);
+    const due = getDueReviewCases(CIVIL_CASES, persisted.reviewByCaseId, baseNow, '전체');
+    // case-003 (wrong 2, hint 3) > case-002 (wrong 2, hint 1) > case-001 (wrong 0, hint 2)
+    expect(due.map((c) => c.id)).toEqual(['case-003', 'case-002', 'case-001']);
 
     const reviewSession = buildSessionFromProgress(CIVIL_CASES, persisted, {
       category: '민법총칙',
       mode: 'review_due',
-      now: after10m,
+      now: baseNow,
     });
-    expect(reviewSession.queueCaseIds).toEqual(['case-001']);
+    expect(reviewSession.queueCaseIds).toEqual(['case-003', 'case-002', 'case-001']);
     expect(reviewSession.playMode).toBe('review_due');
   });
 });
 
-describe('storage persistence & corrupted data fallback', () => {
-  it('saves and restores valid progress cleanly', () => {
+describe('storage persistence, v1 migration & corrupted data fallback', () => {
+  it('saves and restores v2 progress cleanly', () => {
     const storage = createMemoryStorage();
     const now = 1_700_000_000_000;
 
@@ -344,15 +381,45 @@ describe('storage persistence & corrupted data fallback', () => {
     const restored = loadProgress(CIVIL_CASES, storage);
     expect(restored.version).toBe(STORAGE_VERSION);
     expect(restored.totalScore).toBe(DEFAULT_BASE_QUESTION_SCORE);
-    expect(restored.hintCoins).toBe(DEFAULT_INITIAL_COINS - 1);
     expect(restored.totalHintsUsed).toBe(1);
     expect(restored.solvedCaseIds).toEqual([firstCase.id]);
     expect(restored.reviewByCaseId[firstCase.id]?.nextReviewAt).toBe(
-      now + REVIEW_INTERVAL_HINT_MS,
+      now + REVIEW_INTERVAL_HINT_ONE_MS,
     );
+    expect(restored.reviewByCaseId[firstCase.id]?.hintUsedCount).toBe(1);
 
     expect(clearProgress(storage)).toBe(true);
     expect(loadProgress(CIVIL_CASES, storage)).toEqual(createEmptyPersistedProgress());
+  });
+
+  it('migrates legacy v1 localStorage data safely to v2', () => {
+    const legacyStorage = createMemoryStorage({
+      [LEGACY_STORAGE_KEY_V1]: JSON.stringify({
+        version: 1,
+        totalScore: 300,
+        hintCoins: 12,
+        totalHintsUsed: 3,
+        solvedCaseIds: ['case-001', 'case-002'],
+        wrongCaseIds: ['case-002'],
+        reviewByCaseId: {
+          'case-002': {
+            nextReviewAt: 123456,
+            wrongCount: 2,
+            streak: 0,
+            lastSolvedAt: 100000,
+          },
+        },
+      }),
+    });
+
+    const migrated = loadProgress(CIVIL_CASES, legacyStorage);
+    expect(migrated.version).toBe(STORAGE_VERSION);
+    expect(migrated.totalScore).toBe(300);
+    expect(migrated.totalHintsUsed).toBe(3);
+    expect(migrated.solvedCaseIds).toEqual(['case-001', 'case-002']);
+    expect(migrated.reviewByCaseId['case-002']?.wrongCount).toBe(2);
+    expect(migrated.reviewByCaseId['case-002']?.hintUsedCount).toBe(0);
+    expect(legacyStorage.getItem(STORAGE_KEY)).not.toBeNull();
   });
 
   it('falls back safely on corrupted JSON, wrong version, or invalid values', () => {
@@ -377,19 +444,25 @@ describe('storage persistence & corrupted data fallback', () => {
       [STORAGE_KEY]: JSON.stringify({
         version: STORAGE_VERSION,
         totalScore: -999,
-        hintCoins: 'not-a-number',
         totalHintsUsed: null,
         solvedCaseIds: ['case-001', 'non-existent-id', 'case-001'],
         wrongCaseIds: [123, 'case-002'],
         reviewByCaseId: {
-          'case-001': { nextReviewAt: -10, wrongCount: -3, streak: -1 },
-          'case-002': { nextReviewAt: 123456, wrongCount: 2, streak: 0, lastSolvedAt: 100000 },
+          'case-001': { nextReviewAt: -10, wrongCount: -3, hintUsedCount: 99, streak: -1 },
+          'case-002': {
+            nextReviewAt: 123456,
+            wrongCount: 2,
+            hintUsedCount: 10,
+            lastWrongAttempts: 1,
+            lastHintsUsed: 5,
+            streak: 0,
+            lastSolvedAt: 100000,
+          },
         },
       }),
     });
     const sanitized = loadProgress(CIVIL_CASES, malformedFieldsStorage);
     expect(sanitized.totalScore).toBe(0);
-    expect(sanitized.hintCoins).toBe(DEFAULT_INITIAL_COINS);
     expect(sanitized.totalHintsUsed).toBe(0);
     expect(sanitized.solvedCaseIds).toEqual(['case-001']);
     expect(sanitized.wrongCaseIds).toEqual(['case-002']);
@@ -397,6 +470,9 @@ describe('storage persistence & corrupted data fallback', () => {
     expect(sanitized.reviewByCaseId['case-002']).toEqual({
       nextReviewAt: 123456,
       wrongCount: 2,
+      hintUsedCount: 3,
+      lastWrongAttempts: 1,
+      lastHintsUsed: 3,
       streak: 0,
       lastSolvedAt: 100000,
     });

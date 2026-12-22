@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CIVIL_CASES, type ChoiceId } from './data/civilCases';
 import {
   advanceToNextCase,
@@ -9,7 +9,9 @@ import {
   getCurrentCase,
   getCurrentProgress,
   getDueReviewCases,
+  getLearningStatusCounts,
   getPersistedWrongCases,
+  getReviewTier,
   getWrongCasesForReview,
   restartFromBeginning,
   restartWrongCasesOnly,
@@ -18,6 +20,7 @@ import {
   type CategoryFilter,
   type GameState,
   type PlayMode,
+  type ReviewTier,
 } from './engine/gameEngine';
 import { clearProgress, loadProgress, saveProgress } from './engine/storage';
 
@@ -44,6 +47,33 @@ function formatReviewInterval(nextReviewAt: number, now: number): string {
   return `${diffDays}일 뒤 복습 예정`;
 }
 
+function formatSolveTag(wrongAttempts: number, hintsUsed: number): string {
+  if (wrongAttempts === 0 && hintsUsed === 0) {
+    return '이번 풀이: 무힌트 정답';
+  }
+  const parts: string[] = [];
+  if (hintsUsed > 0) {
+    parts.push(`힌트 ${hintsUsed}회`);
+  }
+  if (wrongAttempts > 0) {
+    parts.push(`오답 ${wrongAttempts}회`);
+  }
+  return `이번 풀이: ${parts.join(' · ')}`;
+}
+
+function getTierBadgeMeta(tier: ReviewTier): { label: string; className: string } {
+  switch (tier) {
+    case 'intensive':
+      return { label: '집중 복습', className: 'badge badge-danger' };
+    case 'weak':
+      return { label: '취약 쟁점', className: 'badge badge-warn' };
+    case 'normal':
+      return { label: '보통', className: 'badge' };
+    case 'perfect':
+      return { label: '완벽', className: 'badge badge-dark' };
+  }
+}
+
 export default function App() {
   const [gameState, setGameState] = useState<GameState>(() => {
     const restored = loadProgress(CIVIL_CASES);
@@ -60,11 +90,20 @@ export default function App() {
   const [coverFailed, setCoverFailed] = useState(false);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
 
+  const resolutionRef = useRef<HTMLElement | null>(null);
+
   const coverSrc = resolveAssetUrl(COVER_IMAGE_PATH);
 
   useEffect(() => {
     saveProgress(extractPersistedProgress(gameState));
   }, [gameState]);
+
+  // Smooth scroll to resolution card when a case is solved
+  useEffect(() => {
+    if (gameState.phase === 'resolved') {
+      resolutionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [gameState.phase, gameState.currentIndex]);
 
   // Preload cover + current + next 2 case images for instant transitions
   useEffect(() => {
@@ -89,6 +128,7 @@ export default function App() {
   const currentCase = getCurrentCase(gameState);
   const currentProgress = getCurrentProgress(gameState);
   const wrongCasesInSession = getWrongCasesForReview(gameState);
+  const learningStatus = getLearningStatusCounts(gameState.reviewByCaseId);
 
   const dueReviewCount = getDueReviewCases(
     CIVIL_CASES,
@@ -112,6 +152,10 @@ export default function App() {
     : false;
   const isCoverLoaded = Boolean(loadedImageSrcs[coverSrc]);
 
+  const scrollToTopInstant = () => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  };
+
   const handleChangeCategory = (category: CategoryFilter) => {
     setIsHintModalOpen(false);
     setHintNotice(null);
@@ -133,6 +177,7 @@ export default function App() {
         now: currentNow,
       }),
     );
+    scrollToTopInstant();
   };
 
   const handleChangeMode = (mode: PlayMode) => {
@@ -146,6 +191,7 @@ export default function App() {
         now: Date.now(),
       }),
     );
+    scrollToTopInstant();
   };
 
   const handleConfirmReset = () => {
@@ -161,6 +207,7 @@ export default function App() {
         now: Date.now(),
       }),
     );
+    scrollToTopInstant();
   };
 
   const handleSelectChoice = (choiceId: ChoiceId) => {
@@ -186,9 +233,7 @@ export default function App() {
     const result = unlockHint(gameState, stage);
     setGameState(result.state);
 
-    if (result.status === 'insufficient_coins') {
-      setHintNotice('보유한 힌트 코인이 부족합니다.');
-    } else if (result.status === 'locked_previous_stage') {
+    if (result.status === 'locked_previous_stage') {
       setHintNotice('이전 단계의 힌트를 먼저 확인해야 합니다.');
     } else {
       setHintNotice(null);
@@ -199,6 +244,7 @@ export default function App() {
     setIsHintModalOpen(false);
     setHintNotice(null);
     setGameState((prev) => advanceToNextCase(prev));
+    scrollToTopInstant();
   };
 
   const handleRestartWrongOnly = () => {
@@ -214,12 +260,14 @@ export default function App() {
         now: Date.now(),
       });
     });
+    scrollToTopInstant();
   };
 
   const handleRestartAll = () => {
     setIsHintModalOpen(false);
     setHintNotice(null);
     setGameState((prev) => restartFromBeginning(prev));
+    scrollToTopInstant();
   };
 
   const totalQueueCount = gameState.queueCaseIds.length;
@@ -233,6 +281,12 @@ export default function App() {
   const currentReviewRecord = currentCase
     ? gameState.reviewByCaseId[currentCase.id]
     : undefined;
+  const currentTierMeta = currentReviewRecord
+    ? getTierBadgeMeta(getReviewTier(currentReviewRecord))
+    : null;
+  const matchedChoice = currentCase
+    ? currentCase.choices.find((c) => c.id === currentCase.correctChoiceId) ?? null
+    : null;
 
   return (
     <div className="app-shell">
@@ -259,7 +313,7 @@ export default function App() {
           )}
 
           <div className="top-bar-row">
-            <h1 className="app-title">민법 추리 퀴즈 · 프로토타입</h1>
+            <h1 className="app-title">민법 추리 퀴즈</h1>
             <button
               type="button"
               className="btn-compact"
@@ -272,16 +326,17 @@ export default function App() {
           <div className="status-strip">
             <span className="badge">진행 {progressLabel}</span>
             <span className="badge">총점 {gameState.totalScore}점</span>
-            <span className="badge">힌트 코인 {gameState.hintCoins}</span>
+            <span className="badge">누적 힌트 {gameState.totalHintsUsed}회</span>
             <span className="badge badge-subtle">
-              누적 완료 {gameState.solvedCaseIds.length}/{CIVIL_CASES.length}
+              완벽 {learningStatus.perfect} · 보통 {learningStatus.normal} · 취약{' '}
+              {learningStatus.weak}
             </span>
           </div>
 
           {isResetConfirmOpen && (
             <div className="reset-confirm-bar" role="alert">
               <p className="reset-confirm-text">
-                저장된 총점, 코인, 복습 기록을 모두 초기화할까요?
+                저장된 총점, 힌트 기록, 복습 일정을 모두 초기화할까요?
               </p>
               <div className="reset-confirm-actions">
                 <button
@@ -368,7 +423,7 @@ export default function App() {
                   <div className="stat-value">{gameState.totalScore}</div>
                 </div>
                 <div className="stat-box">
-                  <div className="stat-label">힌트 사용</div>
+                  <div className="stat-label">누적 힌트</div>
                   <div className="stat-value">{gameState.totalHintsUsed}</div>
                 </div>
                 <div className="stat-box">
@@ -396,7 +451,7 @@ export default function App() {
                             <span className="badge">
                               {item.caseNumber} · {item.category}
                             </span>
-                            <span className="badge badge-subtle">오답 {attempts}회</span>
+                            <span className="badge badge-danger">오답 {attempts}회</span>
                           </div>
                           <div className="review-item-title">{item.title}</div>
                           <div className="review-item-article">
@@ -428,7 +483,7 @@ export default function App() {
               </div>
             </section>
           ) : currentCase && currentProgress ? (
-            <>
+            <div key={currentCase.id} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <section className="panel" aria-label="사건 개요">
                 <div className="case-header">
                   <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -484,14 +539,14 @@ export default function App() {
 
                   <div className="hint-trigger-row">
                     <span className="hint-meta">
-                      열린 힌트 {currentProgress.unlockedHintStages.length} / 3단계
+                      무제한 열람 · 사용 시 복습 간격에 반영
                     </span>
                     <button
                       type="button"
                       className="btn"
                       onClick={handleOpenHintModal}
                     >
-                      힌트 코인 ({gameState.hintCoins})
+                      힌트 보기 ({currentProgress.unlockedHintStages.length}/3)
                     </button>
                   </div>
 
@@ -527,20 +582,46 @@ export default function App() {
               )}
 
               {gameState.phase === 'resolved' && (
-                <section className="panel resolution-section" aria-label="정답 종결 카드">
+                <section
+                  ref={resolutionRef}
+                  className="panel resolution-section"
+                  aria-label="정답 종결 카드"
+                >
                   <div className="case-header">
                     <span className="badge badge-dark">정답 · 사건 종결</span>
                     <span className="badge">+{currentProgress.earnedScore}점 획득</span>
                   </div>
 
-                  {currentReviewRecord && (
-                    <div className="panel-muted">
-                      <p className="resolution-text">
-                        복습 스케줄: {formatReviewInterval(currentReviewRecord.nextReviewAt, now)}{' '}
-                        (연속 무힌트 정답 {currentReviewRecord.streak}회)
+                  {matchedChoice && (
+                    <div className="matched-answer-box">
+                      <p className="resolution-heading">선택한 정답</p>
+                      <p className="matched-answer-text">
+                        {matchedChoice.id}. {matchedChoice.text}
                       </p>
                     </div>
                   )}
+
+                  <div className="panel-muted">
+                    <div className="solve-tag-row">
+                      <span className="badge">
+                        {formatSolveTag(
+                          currentProgress.wrongAttempts,
+                          currentProgress.unlockedHintStages.length,
+                        )}
+                      </span>
+                      {currentTierMeta && (
+                        <span className={currentTierMeta.className}>
+                          {currentTierMeta.label}
+                        </span>
+                      )}
+                    </div>
+                    {currentReviewRecord && (
+                      <p className="resolution-text" style={{ marginTop: 6 }}>
+                        복습 스케줄: {formatReviewInterval(currentReviewRecord.nextReviewAt, now)}{' '}
+                        (연속 무힌트 정답 {currentReviewRecord.streak}회)
+                      </p>
+                    )}
+                  </div>
 
                   <div className="resolution-block">
                     <p className="resolution-heading">정확한 조문 및 정의</p>
@@ -557,21 +638,25 @@ export default function App() {
                     <p className="resolution-heading">시험 함정 포인트</p>
                     <p className="resolution-text">{currentCase.resolution.examTrap}</p>
                   </div>
-
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-full"
-                    onClick={handleNextCase}
-                  >
-                    {gameState.currentIndex + 1 >= totalQueueCount
-                      ? '최종 결과 보기'
-                      : '다음 사건'}
-                  </button>
                 </section>
               )}
-            </>
+            </div>
           ) : null}
         </main>
+
+        {gameState.phase === 'resolved' && currentCase && (
+          <div className="sticky-next-bar">
+            <button
+              type="button"
+              className="btn btn-primary btn-full"
+              onClick={handleNextCase}
+            >
+              {gameState.currentIndex + 1 >= totalQueueCount
+                ? '최종 결과 보기'
+                : '다음 사건'}
+            </button>
+          </div>
+        )}
       </div>
 
       {isHintModalOpen && currentCase && currentProgress && (
@@ -585,9 +670,11 @@ export default function App() {
           <div className="modal-sheet" onClick={(event) => event.stopPropagation()}>
             <div className="modal-header">
               <h2 id="hint-modal-title" className="modal-title">
-                힌트 코인 · {currentCase.caseNumber}
+                힌트 보기 · {currentCase.caseNumber}
               </h2>
-              <span className="badge">보유 코인 {gameState.hintCoins}</span>
+              <span className="badge">
+                열림 {currentProgress.unlockedHintStages.length}/3
+              </span>
             </div>
 
             {hintNotice && (
@@ -601,7 +688,6 @@ export default function App() {
               const isPreviousUnlocked =
                 hint.stage === 1 ||
                 currentProgress.unlockedHintStages.includes((hint.stage - 1) as 1 | 2);
-              const canAfford = gameState.hintCoins >= hint.cost;
 
               return (
                 <div
@@ -611,7 +697,7 @@ export default function App() {
                   <div className="hint-card-header">
                     <span className="hint-card-label">{hint.label}</span>
                     <span className="badge badge-subtle">
-                      {isUnlocked ? '열림' : `코인 ${hint.cost}`}
+                      {isUnlocked ? '열림' : '닫힘'}
                     </span>
                   </div>
 
@@ -621,14 +707,12 @@ export default function App() {
                     <button
                       type="button"
                       className="btn btn-full"
-                      disabled={!isPreviousUnlocked || !canAfford}
+                      disabled={!isPreviousUnlocked}
                       onClick={() => handleUnlockHint(hint.stage)}
                     >
                       {!isPreviousUnlocked
                         ? '이전 단계 힌트를 먼저 여세요'
-                        : !canAfford
-                          ? '힌트 코인이 부족합니다'
-                          : `코인 ${hint.cost}개로 ${hint.stage}단계 힌트 열기`}
+                        : `${hint.stage}단계 힌트 열기`}
                     </button>
                   )}
                 </div>

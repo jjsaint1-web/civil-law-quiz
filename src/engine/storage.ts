@@ -1,14 +1,14 @@
 import type { CivilCase } from '../data/civilCases';
 import {
   createEmptyPersistedProgress,
-  normalizeConfig,
+  MAX_HINTS_PER_CASE,
   sanitizeNonNegativeInt,
   STORAGE_VERSION,
-  type GameConfig,
   type PersistedProgress,
   type ReviewRecord,
 } from './gameEngine';
 
+export const LEGACY_STORAGE_KEY_V1 = 'civil-law-quiz:progress:v1';
 export const STORAGE_KEY = `civil-law-quiz:progress:v${STORAGE_VERSION}`;
 
 export interface StorageLike {
@@ -70,6 +70,20 @@ function sanitizeReviewMap(
       typeof value.wrongCount === 'number'
         ? sanitizeNonNegativeInt(value.wrongCount, 0)
         : 0;
+    const hintUsedCount =
+      typeof value.hintUsedCount === 'number'
+        ? Math.min(MAX_HINTS_PER_CASE, sanitizeNonNegativeInt(value.hintUsedCount, 0))
+        : 0;
+    const lastWrongAttempts =
+      typeof value.lastWrongAttempts === 'number'
+        ? sanitizeNonNegativeInt(value.lastWrongAttempts, 0)
+        : wrongCount > 0
+          ? 1
+          : 0;
+    const lastHintsUsed =
+      typeof value.lastHintsUsed === 'number'
+        ? Math.min(MAX_HINTS_PER_CASE, sanitizeNonNegativeInt(value.lastHintsUsed, 0))
+        : hintUsedCount;
     const streak =
       typeof value.streak === 'number'
         ? sanitizeNonNegativeInt(value.streak, 0)
@@ -84,6 +98,9 @@ function sanitizeReviewMap(
     result[caseId] = {
       nextReviewAt: Math.floor(nextReviewAt),
       wrongCount,
+      hintUsedCount,
+      lastWrongAttempts,
+      lastHintsUsed,
       streak,
       lastSolvedAt,
     };
@@ -94,26 +111,21 @@ function sanitizeReviewMap(
 export function sanitizePersistedProgress(
   raw: unknown,
   allCases: readonly CivilCase[],
-  partialConfig?: Partial<GameConfig>,
 ): PersistedProgress {
-  const fallback = createEmptyPersistedProgress(partialConfig);
+  const fallback = createEmptyPersistedProgress();
   if (!isPlainObject(raw)) {
     return fallback;
   }
 
-  if (raw.version !== STORAGE_VERSION) {
+  // Accept current v2 and safely migrate legacy v1 records
+  if (raw.version !== STORAGE_VERSION && raw.version !== 1) {
     return fallback;
   }
 
-  const config = normalizeConfig(partialConfig);
   const validCaseIds = new Set(allCases.map((item) => item.id));
 
   const totalScore =
     typeof raw.totalScore === 'number' ? sanitizeNonNegativeInt(raw.totalScore, 0) : 0;
-  const hintCoins =
-    typeof raw.hintCoins === 'number'
-      ? sanitizeNonNegativeInt(raw.hintCoins, config.initialCoins)
-      : config.initialCoins;
   const totalHintsUsed =
     typeof raw.totalHintsUsed === 'number'
       ? sanitizeNonNegativeInt(raw.totalHintsUsed, 0)
@@ -122,7 +134,6 @@ export function sanitizePersistedProgress(
   return {
     version: STORAGE_VERSION,
     totalScore,
-    hintCoins,
     totalHintsUsed,
     solvedCaseIds: sanitizeStringIdList(raw.solvedCaseIds, validCaseIds),
     wrongCaseIds: sanitizeStringIdList(raw.wrongCaseIds, validCaseIds),
@@ -133,19 +144,27 @@ export function sanitizePersistedProgress(
 export function loadProgress(
   allCases: readonly CivilCase[],
   storage: StorageLike | null = getDefaultStorage(),
-  partialConfig?: Partial<GameConfig>,
 ): PersistedProgress {
-  const fallback = createEmptyPersistedProgress(partialConfig);
+  const fallback = createEmptyPersistedProgress();
   if (!storage) {
     return fallback;
   }
   try {
-    const rawText = storage.getItem(STORAGE_KEY);
-    if (!rawText) {
-      return fallback;
+    const rawV2 = storage.getItem(STORAGE_KEY);
+    if (rawV2) {
+      const parsed: unknown = JSON.parse(rawV2);
+      return sanitizePersistedProgress(parsed, allCases);
     }
-    const parsed: unknown = JSON.parse(rawText);
-    return sanitizePersistedProgress(parsed, allCases, partialConfig);
+
+    const rawV1 = storage.getItem(LEGACY_STORAGE_KEY_V1);
+    if (rawV1) {
+      const parsedLegacy: unknown = JSON.parse(rawV1);
+      const migrated = sanitizePersistedProgress(parsedLegacy, allCases);
+      saveProgress(migrated, storage);
+      return migrated;
+    }
+
+    return fallback;
   } catch {
     return fallback;
   }
@@ -174,6 +193,7 @@ export function clearProgress(
   }
   try {
     storage.removeItem(STORAGE_KEY);
+    storage.removeItem(LEGACY_STORAGE_KEY_V1);
     return true;
   } catch {
     return false;
