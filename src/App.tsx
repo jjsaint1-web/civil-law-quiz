@@ -1,29 +1,74 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CIVIL_CASES, type ChoiceId } from './data/civilCases';
 import {
   advanceToNextCase,
-  createInitialGameState,
+  buildSessionFromProgress,
+  CATEGORY_FILTERS,
+  createEmptyPersistedProgress,
+  extractPersistedProgress,
   getCurrentCase,
   getCurrentProgress,
+  getDueReviewCases,
+  getPersistedWrongCases,
   getWrongCasesForReview,
   restartFromBeginning,
   restartWrongCasesOnly,
   submitAnswer,
   unlockHint,
+  type CategoryFilter,
   type GameState,
+  type PlayMode,
 } from './engine/gameEngine';
+import { clearProgress, loadProgress, saveProgress } from './engine/storage';
+
+function formatReviewInterval(nextReviewAt: number, now: number): string {
+  const diffMs = Math.max(0, nextReviewAt - now);
+  const diffMin = Math.round(diffMs / (60 * 1000));
+  if (diffMin < 60) {
+    return `${Math.max(1, diffMin)}분 뒤 복습 예정`;
+  }
+  const diffHours = Math.round(diffMin / 60);
+  if (diffHours < 24) {
+    return `${diffHours}시간 뒤 복습 예정`;
+  }
+  const diffDays = Math.round(diffHours / 24);
+  return `${diffDays}일 뒤 복습 예정`;
+}
 
 export default function App() {
-  const [gameState, setGameState] = useState<GameState>(() =>
-    createInitialGameState(CIVIL_CASES),
-  );
+  const [gameState, setGameState] = useState<GameState>(() => {
+    const restored = loadProgress(CIVIL_CASES);
+    return buildSessionFromProgress(CIVIL_CASES, restored, {
+      category: '전체',
+      mode: 'continue',
+      now: Date.now(),
+    });
+  });
   const [isHintModalOpen, setIsHintModalOpen] = useState(false);
   const [hintNotice, setHintNotice] = useState<string | null>(null);
   const [failedImageCaseIds, setFailedImageCaseIds] = useState<Record<string, boolean>>({});
+  const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
 
+  useEffect(() => {
+    saveProgress(extractPersistedProgress(gameState));
+  }, [gameState]);
+
+  const now = Date.now();
   const currentCase = getCurrentCase(gameState);
   const currentProgress = getCurrentProgress(gameState);
-  const wrongCases = getWrongCasesForReview(gameState);
+  const wrongCasesInSession = getWrongCasesForReview(gameState);
+
+  const dueReviewCount = getDueReviewCases(
+    CIVIL_CASES,
+    gameState.reviewByCaseId,
+    now,
+    gameState.categoryFilter,
+  ).length;
+  const persistedWrongCount = getPersistedWrongCases(
+    CIVIL_CASES,
+    gameState.wrongCaseIds,
+    gameState.categoryFilter,
+  ).length;
 
   const resolvedImageSrc =
     currentCase?.imagePath && !failedImageCaseIds[currentCase.id]
@@ -32,8 +77,59 @@ export default function App() {
         : currentCase.imagePath
       : null;
 
+  const handleChangeCategory = (category: CategoryFilter) => {
+    setIsHintModalOpen(false);
+    setHintNotice(null);
+    const snapshot = extractPersistedProgress(gameState);
+    const currentNow = Date.now();
+    const nextMode: PlayMode =
+      gameState.playMode === 'review_due' &&
+      getDueReviewCases(CIVIL_CASES, snapshot.reviewByCaseId, currentNow, category).length === 0
+        ? 'continue'
+        : gameState.playMode === 'wrong_only' &&
+            getPersistedWrongCases(CIVIL_CASES, snapshot.wrongCaseIds, category).length === 0
+          ? 'continue'
+          : gameState.playMode;
+
+    setGameState(
+      buildSessionFromProgress(CIVIL_CASES, snapshot, {
+        category,
+        mode: nextMode,
+        now: currentNow,
+      }),
+    );
+  };
+
+  const handleChangeMode = (mode: PlayMode) => {
+    setIsHintModalOpen(false);
+    setHintNotice(null);
+    const snapshot = extractPersistedProgress(gameState);
+    setGameState(
+      buildSessionFromProgress(CIVIL_CASES, snapshot, {
+        category: gameState.categoryFilter,
+        mode,
+        now: Date.now(),
+      }),
+    );
+  };
+
+  const handleConfirmReset = () => {
+    clearProgress();
+    setIsResetConfirmOpen(false);
+    setIsHintModalOpen(false);
+    setHintNotice(null);
+    setFailedImageCaseIds({});
+    setGameState(
+      buildSessionFromProgress(CIVIL_CASES, createEmptyPersistedProgress(), {
+        category: '전체',
+        mode: 'continue',
+        now: Date.now(),
+      }),
+    );
+  };
+
   const handleSelectChoice = (choiceId: ChoiceId) => {
-    const result = submitAnswer(gameState, choiceId);
+    const result = submitAnswer(gameState, choiceId, Date.now());
     setGameState(result.state);
     if (result.outcome === 'correct') {
       setIsHintModalOpen(false);
@@ -73,7 +169,16 @@ export default function App() {
   const handleRestartWrongOnly = () => {
     setIsHintModalOpen(false);
     setHintNotice(null);
-    setGameState((prev) => restartWrongCasesOnly(prev));
+    setGameState((prev) => {
+      if (getWrongCasesForReview(prev).length > 0) {
+        return restartWrongCasesOnly(prev);
+      }
+      return buildSessionFromProgress(CIVIL_CASES, extractPersistedProgress(prev), {
+        category: prev.categoryFilter,
+        mode: 'wrong_only',
+        now: Date.now(),
+      });
+    });
   };
 
   const handleRestartAll = () => {
@@ -84,9 +189,15 @@ export default function App() {
 
   const totalQueueCount = gameState.queueCaseIds.length;
   const progressLabel =
-    gameState.phase === 'summary'
-      ? `${totalQueueCount} / ${totalQueueCount} 완료`
-      : `${gameState.currentIndex + 1} / ${totalQueueCount}`;
+    totalQueueCount === 0
+      ? '0 / 0'
+      : gameState.phase === 'summary'
+        ? `${totalQueueCount} / ${totalQueueCount} 완료`
+        : `${gameState.currentIndex + 1} / ${totalQueueCount}`;
+
+  const currentReviewRecord = currentCase
+    ? gameState.reviewByCaseId[currentCase.id]
+    : undefined;
 
   return (
     <div className="app-shell">
@@ -94,14 +205,91 @@ export default function App() {
         <header className="top-bar">
           <div className="top-bar-row">
             <h1 className="app-title">민법 추리 퀴즈 · 프로토타입</h1>
-            {gameState.isReviewMode && <span className="badge badge-dark">오답 복습</span>}
+            <button
+              type="button"
+              className="btn-compact"
+              onClick={() => setIsResetConfirmOpen((open) => !open)}
+            >
+              진행도 초기화
+            </button>
           </div>
+
           <div className="status-strip">
             <span className="badge">진행 {progressLabel}</span>
             <span className="badge">총점 {gameState.totalScore}점</span>
             <span className="badge">힌트 코인 {gameState.hintCoins}</span>
+            <span className="badge badge-subtle">
+              누적 완료 {gameState.solvedCaseIds.length}/{CIVIL_CASES.length}
+            </span>
           </div>
+
+          {isResetConfirmOpen && (
+            <div className="reset-confirm-bar" role="alert">
+              <p className="reset-confirm-text">
+                저장된 총점, 코인, 복습 기록을 모두 초기화할까요?
+              </p>
+              <div className="reset-confirm-actions">
+                <button
+                  type="button"
+                  className="btn-compact btn-compact-danger"
+                  onClick={handleConfirmReset}
+                >
+                  초기화 확인
+                </button>
+                <button
+                  type="button"
+                  className="btn-compact"
+                  onClick={() => setIsResetConfirmOpen(false)}
+                >
+                  취소
+                </button>
+              </div>
+            </div>
+          )}
         </header>
+
+        <nav className="control-bar" aria-label="단원 필터 및 학습 모드">
+          <div className="tab-row" role="tablist" aria-label="단원 필터">
+            {CATEGORY_FILTERS.map((category) => (
+              <button
+                key={category}
+                type="button"
+                role="tab"
+                aria-selected={gameState.categoryFilter === category}
+                className={`tab-btn${gameState.categoryFilter === category ? ' tab-btn-active' : ''}`}
+                onClick={() => handleChangeCategory(category)}
+              >
+                {category}
+              </button>
+            ))}
+          </div>
+
+          <div className="mode-row" aria-label="모드 전환">
+            <button
+              type="button"
+              className={`mode-btn${gameState.playMode === 'continue' ? ' mode-btn-active' : ''}`}
+              onClick={() => handleChangeMode('continue')}
+            >
+              이어 풀기
+            </button>
+            <button
+              type="button"
+              className={`mode-btn${gameState.playMode === 'review_due' ? ' mode-btn-active' : ''}`}
+              disabled={dueReviewCount === 0}
+              onClick={() => handleChangeMode('review_due')}
+            >
+              복습 대기 ({dueReviewCount})
+            </button>
+            <button
+              type="button"
+              className={`mode-btn${gameState.playMode === 'wrong_only' ? ' mode-btn-active' : ''}`}
+              disabled={persistedWrongCount === 0}
+              onClick={() => handleChangeMode('wrong_only')}
+            >
+              오답 풀기 ({persistedWrongCount})
+            </button>
+          </div>
+        </nav>
 
         <main className="main-content">
           {gameState.phase === 'summary' ? (
@@ -109,7 +297,12 @@ export default function App() {
               <div className="case-header">
                 <span className="badge badge-dark">최종 보고서</span>
                 <span className="badge badge-subtle">
-                  {gameState.isReviewMode ? '오답 복습 완료' : '전체 사건 완료'}
+                  {gameState.categoryFilter} ·{' '}
+                  {gameState.playMode === 'review_due'
+                    ? '복습 대기 완료'
+                    : gameState.playMode === 'wrong_only'
+                      ? '오답 복습 완료'
+                      : '사건 풀이 완료'}
                 </span>
               </div>
               <h2 className="case-title">사건 추리 결과 요약</h2>
@@ -125,27 +318,29 @@ export default function App() {
                 </div>
                 <div className="stat-box">
                   <div className="stat-label">틀린 사건</div>
-                  <div className="stat-value">{wrongCases.length}</div>
+                  <div className="stat-value">{wrongCasesInSession.length}</div>
                 </div>
               </div>
 
               <div style={{ marginTop: 14 }}>
                 <p className="resolution-heading">틀린 문제 복습 목록</p>
-                {wrongCases.length === 0 ? (
+                {wrongCasesInSession.length === 0 ? (
                   <div className="panel-muted">
                     <p className="resolution-text">
-                      틀린 문제가 없습니다. 모든 사건을 한 번에 정확히 추리했습니다.
+                      이번 회차에서 틀린 문제가 없습니다.
                     </p>
                   </div>
                 ) : (
                   <ul className="review-list">
-                    {wrongCases.map((item) => {
+                    {wrongCasesInSession.map((item) => {
                       const attempts =
                         gameState.progressByCaseId[item.id]?.wrongAttempts ?? 0;
                       return (
                         <li key={item.id} className="review-item">
                           <div className="review-item-top">
-                            <span className="badge">{item.caseNumber}</span>
+                            <span className="badge">
+                              {item.caseNumber} · {item.category}
+                            </span>
                             <span className="badge badge-subtle">오답 {attempts}회</span>
                           </div>
                           <div className="review-item-title">{item.title}</div>
@@ -163,17 +358,17 @@ export default function App() {
                 <button
                   type="button"
                   className="btn btn-primary btn-full"
-                  disabled={wrongCases.length === 0}
+                  disabled={wrongCasesInSession.length === 0 && persistedWrongCount === 0}
                   onClick={handleRestartWrongOnly}
                 >
-                  틀린 문제만 다시 풀기 ({wrongCases.length}문제)
+                  틀린 문제만 다시 풀기 ({wrongCasesInSession.length || persistedWrongCount}문제)
                 </button>
                 <button
                   type="button"
                   className="btn btn-full"
                   onClick={handleRestartAll}
                 >
-                  처음부터 다시 풀기
+                  현재 단원 처음부터 다시 풀기
                 </button>
               </div>
             </section>
@@ -181,7 +376,10 @@ export default function App() {
             <>
               <section className="panel" aria-label="사건 개요">
                 <div className="case-header">
-                  <span className="badge badge-dark">{currentCase.caseNumber}</span>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <span className="badge badge-dark">{currentCase.caseNumber}</span>
+                    <span className="badge badge-subtle">{currentCase.category}</span>
+                  </div>
                   <span className="badge badge-subtle">
                     예상 획득 {gameState.currentCasePotentialScore}점
                   </span>
@@ -270,6 +468,15 @@ export default function App() {
                     <span className="badge badge-dark">정답 · 사건 종결</span>
                     <span className="badge">+{currentProgress.earnedScore}점 획득</span>
                   </div>
+
+                  {currentReviewRecord && (
+                    <div className="panel-muted">
+                      <p className="resolution-text">
+                        복습 스케줄: {formatReviewInterval(currentReviewRecord.nextReviewAt, now)}{' '}
+                        (연속 무힌트 정답 {currentReviewRecord.streak}회)
+                      </p>
+                    </div>
+                  )}
 
                   <div className="resolution-block">
                     <p className="resolution-heading">정확한 조문 및 정의</p>

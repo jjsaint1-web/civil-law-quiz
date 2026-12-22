@@ -1,9 +1,25 @@
-import type { ChoiceId, CivilCase, HintStage } from '../data/civilCases';
+import type { CaseCategory, ChoiceId, CivilCase, HintStage } from '../data/civilCases';
 
-export const DEFAULT_INITIAL_COINS = 6;
+export const DEFAULT_INITIAL_COINS = 15;
 export const DEFAULT_BASE_QUESTION_SCORE = 100;
 export const DEFAULT_WRONG_ANSWER_PENALTY = 30;
 export const DEFAULT_MIN_QUESTION_SCORE = 20;
+
+export const REVIEW_INTERVAL_WRONG_MS = 10 * 60 * 1000; // 10분
+export const REVIEW_INTERVAL_HINT_MS = 24 * 60 * 60 * 1000; // 1일
+export const REVIEW_INTERVAL_CLEAN_MS = 3 * 24 * 60 * 60 * 1000; // 3일
+
+export const STORAGE_VERSION = 1;
+
+export type CategoryFilter = '전체' | CaseCategory;
+export const CATEGORY_FILTERS: readonly CategoryFilter[] = [
+  '전체',
+  '민법총칙',
+  '채권총론',
+  '채권각론',
+];
+
+export type PlayMode = 'continue' | 'review_due' | 'wrong_only';
 
 export type GamePhase = 'playing' | 'resolved' | 'summary';
 
@@ -22,6 +38,23 @@ export interface GameConfig {
   readonly minQuestionScore: number;
 }
 
+export interface ReviewRecord {
+  readonly nextReviewAt: number;
+  readonly wrongCount: number;
+  readonly streak: number;
+  readonly lastSolvedAt: number | null;
+}
+
+export interface PersistedProgress {
+  readonly version: number;
+  readonly totalScore: number;
+  readonly hintCoins: number;
+  readonly totalHintsUsed: number;
+  readonly solvedCaseIds: readonly string[];
+  readonly wrongCaseIds: readonly string[];
+  readonly reviewByCaseId: Readonly<Record<string, ReviewRecord>>;
+}
+
 export interface CaseProgress {
   readonly caseId: string;
   readonly wrongAttempts: number;
@@ -38,11 +71,16 @@ export interface GameState {
   readonly currentIndex: number;
   readonly phase: GamePhase;
   readonly isReviewMode: boolean;
+  readonly categoryFilter: CategoryFilter;
+  readonly playMode: PlayMode;
   readonly totalScore: number;
   readonly hintCoins: number;
   readonly totalHintsUsed: number;
   readonly currentCasePotentialScore: number;
   readonly lastFeedback: string | null;
+  readonly solvedCaseIds: readonly string[];
+  readonly wrongCaseIds: readonly string[];
+  readonly reviewByCaseId: Readonly<Record<string, ReviewRecord>>;
   readonly progressByCaseId: Readonly<Record<string, CaseProgress>>;
 }
 
@@ -70,9 +108,12 @@ export const FORBIDDEN_PROMPT_LEGAL_PATTERNS: readonly RegExp[] = [
   /중대한\s*과실/,
   /중과실/,
   /비진의/,
+  /통정허위/,
+  /허위표시/,
   /의사표시/,
   /법률행위/,
   /무권대리/,
+  /표현대리/,
   /철회권/,
   /추인/,
   /소멸시효/,
@@ -82,6 +123,13 @@ export const FORBIDDEN_PROMPT_LEGAL_PATTERNS: readonly RegExp[] = [
   /항변권/,
   /이행제공/,
   /이행지체/,
+  /채권자지체/,
+  /위험부담/,
+  /채권양도/,
+  /대항요건/,
+  /담보책임/,
+  /필요비/,
+  /사용자책임/,
   /표의자/,
   /선의/,
   /악의/,
@@ -126,6 +174,112 @@ export function normalizeConfig(partial?: Partial<GameConfig>): GameConfig {
   };
 }
 
+export function createEmptyPersistedProgress(
+  partialConfig?: Partial<GameConfig>,
+): PersistedProgress {
+  const config = normalizeConfig(partialConfig);
+  return {
+    version: STORAGE_VERSION,
+    totalScore: 0,
+    hintCoins: config.initialCoins,
+    totalHintsUsed: 0,
+    solvedCaseIds: [],
+    wrongCaseIds: [],
+    reviewByCaseId: {},
+  };
+}
+
+export function extractPersistedProgress(state: GameState): PersistedProgress {
+  return {
+    version: STORAGE_VERSION,
+    totalScore: sanitizeNonNegativeInt(state.totalScore, 0),
+    hintCoins: sanitizeNonNegativeInt(state.hintCoins, 0),
+    totalHintsUsed: sanitizeNonNegativeInt(state.totalHintsUsed, 0),
+    solvedCaseIds: [...state.solvedCaseIds],
+    wrongCaseIds: [...state.wrongCaseIds],
+    reviewByCaseId: { ...state.reviewByCaseId },
+  };
+}
+
+export function calculateNextReview(
+  prev: ReviewRecord | undefined,
+  outcome: { readonly wrongAttempts: number; readonly hintsUsed: number },
+  now: number,
+): ReviewRecord {
+  const safeNow = sanitizeNonNegativeInt(now, 0);
+  const prevWrongCount = sanitizeNonNegativeInt(prev?.wrongCount ?? 0, 0);
+  const prevStreak = sanitizeNonNegativeInt(prev?.streak ?? 0, 0);
+  const wrongAttempts = sanitizeNonNegativeInt(outcome.wrongAttempts, 0);
+  const hintsUsed = sanitizeNonNegativeInt(outcome.hintsUsed, 0);
+
+  if (wrongAttempts === 0 && hintsUsed === 0) {
+    const nextStreak = prevStreak + 1;
+    const multiplier = Math.min(nextStreak, 4);
+    return {
+      nextReviewAt: safeNow + REVIEW_INTERVAL_CLEAN_MS * multiplier,
+      wrongCount: prevWrongCount,
+      streak: nextStreak,
+      lastSolvedAt: safeNow,
+    };
+  }
+
+  const interval =
+    wrongAttempts > 0 ? REVIEW_INTERVAL_WRONG_MS : REVIEW_INTERVAL_HINT_MS;
+
+  return {
+    nextReviewAt: safeNow + interval,
+    wrongCount: prevWrongCount + wrongAttempts,
+    streak: 0,
+    lastSolvedAt: safeNow,
+  };
+}
+
+export function filterCasesByCategory(
+  cases: readonly CivilCase[],
+  category: CategoryFilter,
+): readonly CivilCase[] {
+  if (category === '전체') {
+    return cases;
+  }
+  return cases.filter((item) => item.category === category);
+}
+
+export function getDueReviewCases(
+  allCases: readonly CivilCase[],
+  reviewByCaseId: Readonly<Record<string, ReviewRecord>>,
+  now: number,
+  category: CategoryFilter = '전체',
+): readonly CivilCase[] {
+  const safeNow = sanitizeNonNegativeInt(now, 0);
+  const scoped = filterCasesByCategory(allCases, category);
+
+  return scoped
+    .filter((item) => {
+      const record = reviewByCaseId[item.id];
+      return (
+        record !== undefined &&
+        Number.isFinite(record.nextReviewAt) &&
+        record.nextReviewAt <= safeNow
+      );
+    })
+    .sort((a, b) => {
+      const aTime = reviewByCaseId[a.id]?.nextReviewAt ?? 0;
+      const bTime = reviewByCaseId[b.id]?.nextReviewAt ?? 0;
+      return aTime - bTime;
+    });
+}
+
+export function getPersistedWrongCases(
+  allCases: readonly CivilCase[],
+  wrongCaseIds: readonly string[],
+  category: CategoryFilter = '전체',
+): readonly CivilCase[] {
+  const wrongSet = new Set(wrongCaseIds);
+  return filterCasesByCategory(allCases, category).filter((item) =>
+    wrongSet.has(item.id),
+  );
+}
+
 export function validateCivilCases(cases: readonly CivilCase[]): CaseValidationResult {
   const errors: string[] = [];
 
@@ -136,6 +290,7 @@ export function validateCivilCases(cases: readonly CivilCase[]): CaseValidationR
   const seenIds = new Set<string>();
   const seenNumbers = new Set<string>();
   const expectedChoiceIds: readonly ChoiceId[] = ['A', 'B', 'C', 'D'];
+  const validCategories = new Set<CaseCategory>(['민법총칙', '채권총론', '채권각론']);
 
   for (const [index, item] of cases.entries()) {
     const label = `cases[${index}] (${item.id || 'no-id'})`;
@@ -154,6 +309,10 @@ export function validateCivilCases(cases: readonly CivilCase[]): CaseValidationR
       errors.push(`${label}: 중복된 caseNumber "${item.caseNumber}"가 있습니다.`);
     } else {
       seenNumbers.add(item.caseNumber);
+    }
+
+    if (!validCategories.has(item.category)) {
+      errors.push(`${label}: category("${String(item.category)}")가 유효하지 않습니다.`);
     }
 
     if (!item.title.trim()) errors.push(`${label}: title이 비어 있습니다.`);
@@ -257,6 +416,9 @@ export function createInitialGameState(
   options?: {
     readonly queueCaseIds?: readonly string[];
     readonly isReviewMode?: boolean;
+    readonly categoryFilter?: CategoryFilter;
+    readonly playMode?: PlayMode;
+    readonly persisted?: PersistedProgress;
   },
 ): GameState {
   const config = normalizeConfig(partialConfig);
@@ -267,6 +429,7 @@ export function createInitialGameState(
 
   const queueCaseIds = requestedIds;
   const phase: GamePhase = queueCaseIds.length === 0 ? 'summary' : 'playing';
+  const persisted = options?.persisted;
 
   return {
     config,
@@ -275,13 +438,66 @@ export function createInitialGameState(
     currentIndex: 0,
     phase,
     isReviewMode: options?.isReviewMode ?? false,
-    totalScore: 0,
-    hintCoins: config.initialCoins,
-    totalHintsUsed: 0,
+    categoryFilter: options?.categoryFilter ?? '전체',
+    playMode: options?.playMode ?? 'continue',
+    totalScore: persisted ? sanitizeNonNegativeInt(persisted.totalScore, 0) : 0,
+    hintCoins: persisted
+      ? sanitizeNonNegativeInt(persisted.hintCoins, config.initialCoins)
+      : config.initialCoins,
+    totalHintsUsed: persisted
+      ? sanitizeNonNegativeInt(persisted.totalHintsUsed, 0)
+      : 0,
     currentCasePotentialScore: config.baseQuestionScore,
     lastFeedback: null,
+    solvedCaseIds: persisted ? [...persisted.solvedCaseIds] : [],
+    wrongCaseIds: persisted ? [...persisted.wrongCaseIds] : [],
+    reviewByCaseId: persisted ? { ...persisted.reviewByCaseId } : {},
     progressByCaseId: createEmptyProgressMap(queueCaseIds),
   };
+}
+
+export function buildSessionFromProgress(
+  allCases: readonly CivilCase[],
+  persisted: PersistedProgress,
+  options: {
+    readonly category: CategoryFilter;
+    readonly mode: PlayMode;
+    readonly now: number;
+  },
+  partialConfig?: Partial<GameConfig>,
+): GameState {
+  const scopedCases = filterCasesByCategory(allCases, options.category);
+  const solvedSet = new Set(persisted.solvedCaseIds);
+
+  let queueCaseIds: string[];
+  if (options.mode === 'review_due') {
+    queueCaseIds = getDueReviewCases(
+      allCases,
+      persisted.reviewByCaseId,
+      options.now,
+      options.category,
+    ).map((item) => item.id);
+  } else if (options.mode === 'wrong_only') {
+    queueCaseIds = getPersistedWrongCases(
+      allCases,
+      persisted.wrongCaseIds,
+      options.category,
+    ).map((item) => item.id);
+  } else {
+    const unsolved = scopedCases
+      .filter((item) => !solvedSet.has(item.id))
+      .map((item) => item.id);
+    queueCaseIds =
+      unsolved.length > 0 ? unsolved : scopedCases.map((item) => item.id);
+  }
+
+  return createInitialGameState(allCases, partialConfig, {
+    queueCaseIds,
+    isReviewMode: options.mode !== 'continue',
+    categoryFilter: options.category,
+    playMode: options.mode,
+    persisted,
+  });
 }
 
 export function getCurrentCase(state: GameState): CivilCase | null {
@@ -303,7 +519,11 @@ export function getCurrentProgress(state: GameState): CaseProgress | null {
   return state.progressByCaseId[currentCase.id] ?? null;
 }
 
-export function submitAnswer(state: GameState, choiceId: ChoiceId): AnswerResult {
+export function submitAnswer(
+  state: GameState,
+  choiceId: ChoiceId,
+  now: number = Date.now(),
+): AnswerResult {
   if (state.phase !== 'playing') {
     return { state, outcome: 'ignored', scoreDelta: 0 };
   }
@@ -332,11 +552,37 @@ export function submitAnswer(state: GameState, choiceId: ChoiceId): AnswerResult
       solved: true,
     };
 
+    const nextSolvedCaseIds = state.solvedCaseIds.includes(currentCase.id)
+      ? state.solvedCaseIds
+      : [...state.solvedCaseIds, currentCase.id];
+
+    const nextWrongCaseIds =
+      progress.wrongAttempts === 0
+        ? state.wrongCaseIds.filter((id) => id !== currentCase.id)
+        : state.wrongCaseIds.includes(currentCase.id)
+          ? state.wrongCaseIds
+          : [...state.wrongCaseIds, currentCase.id];
+
+    const nextReviewRecord = calculateNextReview(
+      state.reviewByCaseId[currentCase.id],
+      {
+        wrongAttempts: progress.wrongAttempts,
+        hintsUsed: progress.unlockedHintStages.length,
+      },
+      now,
+    );
+
     const nextState: GameState = {
       ...state,
       phase: 'resolved',
       totalScore: nextTotalScore,
       lastFeedback: null,
+      solvedCaseIds: nextSolvedCaseIds,
+      wrongCaseIds: nextWrongCaseIds,
+      reviewByCaseId: {
+        ...state.reviewByCaseId,
+        [currentCase.id]: nextReviewRecord,
+      },
       progressByCaseId: {
         ...state.progressByCaseId,
         [currentCase.id]: nextProgress,
@@ -370,6 +616,10 @@ export function submitAnswer(state: GameState, choiceId: ChoiceId): AnswerResult
     triedWrongChoiceIds: nextTriedWrongIds,
   };
 
+  const nextWrongCaseIds = state.wrongCaseIds.includes(currentCase.id)
+    ? state.wrongCaseIds
+    : [...state.wrongCaseIds, currentCase.id];
+
   const feedback =
     actualDeduction > 0
       ? `오답입니다. 예상 획득 점수가 ${actualDeduction}점 차감되었습니다(최소 ${state.config.minQuestionScore}점 보장). 다시 추리해 보세요.`
@@ -379,6 +629,7 @@ export function submitAnswer(state: GameState, choiceId: ChoiceId): AnswerResult
     ...state,
     currentCasePotentialScore: nextPotential,
     lastFeedback: feedback,
+    wrongCaseIds: nextWrongCaseIds,
     progressByCaseId: {
       ...state.progressByCaseId,
       [currentCase.id]: nextProgress,
@@ -490,12 +741,17 @@ export function restartWrongCasesOnly(state: GameState): GameState {
   return createInitialGameState(state.allCases, state.config, {
     queueCaseIds: wrongCases.map((item) => item.id),
     isReviewMode: true,
+    categoryFilter: state.categoryFilter,
+    playMode: 'wrong_only',
   });
 }
 
 export function restartFromBeginning(state: GameState): GameState {
+  const scoped = filterCasesByCategory(state.allCases, state.categoryFilter);
   return createInitialGameState(state.allCases, state.config, {
-    queueCaseIds: state.allCases.map((item) => item.id),
+    queueCaseIds: scoped.map((item) => item.id),
     isReviewMode: false,
+    categoryFilter: state.categoryFilter,
+    playMode: 'continue',
   });
 }
