@@ -21,6 +21,15 @@ import {
 } from './engine/gameEngine';
 import { clearProgress, loadProgress, saveProgress } from './engine/storage';
 
+const COVER_IMAGE_PATH = './assets/cases/cover.png';
+
+function resolveAssetUrl(path: string): string {
+  const base = import.meta.env.BASE_URL || './';
+  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+  const cleanPath = path.replace(/^\.?\//, '');
+  return `${normalizedBase}${cleanPath}`;
+}
+
 function formatReviewInterval(nextReviewAt: number, now: number): string {
   const diffMs = Math.max(0, nextReviewAt - now);
   const diffMin = Math.round(diffMs / (60 * 1000));
@@ -47,11 +56,34 @@ export default function App() {
   const [isHintModalOpen, setIsHintModalOpen] = useState(false);
   const [hintNotice, setHintNotice] = useState<string | null>(null);
   const [failedImageCaseIds, setFailedImageCaseIds] = useState<Record<string, boolean>>({});
+  const [loadedImageSrcs, setLoadedImageSrcs] = useState<Record<string, boolean>>({});
+  const [coverFailed, setCoverFailed] = useState(false);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
+
+  const coverSrc = resolveAssetUrl(COVER_IMAGE_PATH);
 
   useEffect(() => {
     saveProgress(extractPersistedProgress(gameState));
   }, [gameState]);
+
+  // Preload cover + current + next 2 case images for instant transitions
+  useEffect(() => {
+    const urlsToPreload: string[] = [coverSrc];
+    const startIdx = Math.max(0, gameState.currentIndex);
+    const upcomingIds = gameState.queueCaseIds.slice(startIdx, startIdx + 3);
+
+    for (const id of upcomingIds) {
+      const item = gameState.allCases.find((c) => c.id === id);
+      if (item?.imagePath) {
+        urlsToPreload.push(resolveAssetUrl(item.imagePath));
+      }
+    }
+
+    for (const url of urlsToPreload) {
+      const img = new Image();
+      img.src = url;
+    }
+  }, [coverSrc, gameState.allCases, gameState.currentIndex, gameState.queueCaseIds]);
 
   const now = Date.now();
   const currentCase = getCurrentCase(gameState);
@@ -72,10 +104,13 @@ export default function App() {
 
   const resolvedImageSrc =
     currentCase?.imagePath && !failedImageCaseIds[currentCase.id]
-      ? currentCase.imagePath.startsWith('/')
-        ? `${import.meta.env.BASE_URL}${currentCase.imagePath.slice(1)}`
-        : currentCase.imagePath
+      ? resolveAssetUrl(currentCase.imagePath)
       : null;
+
+  const isCurrentImageLoaded = resolvedImageSrc
+    ? Boolean(loadedImageSrcs[resolvedImageSrc])
+    : false;
+  const isCoverLoaded = Boolean(loadedImageSrcs[coverSrc]);
 
   const handleChangeCategory = (category: CategoryFilter) => {
     setIsHintModalOpen(false);
@@ -203,6 +238,26 @@ export default function App() {
     <div className="app-shell">
       <div className="mobile-frame">
         <header className="top-bar">
+          {!coverFailed && (
+            <div className="cover-banner" aria-label="민법 추리 퀴즈 커버">
+              <img
+                src={coverSrc}
+                alt="민법 추리 퀴즈 데스크 일러스트"
+                className={`cover-banner-img${isCoverLoaded ? ' cover-banner-img-loaded' : ''}`}
+                onLoad={() =>
+                  setLoadedImageSrcs((prev) =>
+                    prev[coverSrc] ? prev : { ...prev, [coverSrc]: true },
+                  )
+                }
+                onError={() => setCoverFailed(true)}
+              />
+              <div className="cover-banner-overlay">
+                <span className="cover-banner-kicker">CIVIL LAW DEDUCTION CASEBOOK</span>
+                <p className="cover-banner-title">공인노무사 1차 민법 사건 파일</p>
+              </div>
+            </div>
+          )}
+
           <div className="top-bar-row">
             <h1 className="app-title">민법 추리 퀴즈 · 프로토타입</h1>
             <button
@@ -386,11 +441,28 @@ export default function App() {
                 </div>
                 <h2 className="case-title">{currentCase.title}</h2>
                 <div className="scene-slot" aria-label="사건 상황 이미지 영역">
-                  {resolvedImageSrc ? (
+                  <div className="scene-placeholder">
+                    <div className="scene-placeholder-top">
+                      <span className="badge">{currentCase.caseNumber}</span>
+                      <span className="scene-ratio-label">16:9 SCENE SLOT</span>
+                    </div>
+                    <p className="scene-caption">{currentCase.imageScene}</p>
+                  </div>
+                  {resolvedImageSrc && (
                     <img
+                      key={resolvedImageSrc}
                       src={resolvedImageSrc}
                       alt={currentCase.imageScene}
-                      className="scene-image"
+                      loading="eager"
+                      decoding="async"
+                      className={`scene-image${isCurrentImageLoaded ? ' scene-image-loaded' : ''}`}
+                      onLoad={() =>
+                        setLoadedImageSrcs((prev) =>
+                          prev[resolvedImageSrc]
+                            ? prev
+                            : { ...prev, [resolvedImageSrc]: true },
+                        )
+                      }
                       onError={() =>
                         setFailedImageCaseIds((prev) => ({
                           ...prev,
@@ -398,14 +470,6 @@ export default function App() {
                         }))
                       }
                     />
-                  ) : (
-                    <div className="scene-placeholder">
-                      <div className="scene-placeholder-top">
-                        <span className="badge">{currentCase.caseNumber}</span>
-                        <span className="scene-ratio-label">16:9 SCENE SLOT</span>
-                      </div>
-                      <p className="scene-caption">{currentCase.imageScene}</p>
-                    </div>
                   )}
                 </div>
                 <p className="case-situation">{currentCase.situation}</p>

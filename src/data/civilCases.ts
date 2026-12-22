@@ -40,6 +40,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-001',
     caseNumber: 'No. 001',
+    imagePath: './assets/cases/CIV-001.png',
     category: '민법총칙',
     title: '0 하나가 빠진 노트북 가격',
     imageScene:
@@ -99,6 +100,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-002',
     caseNumber: 'No. 002',
+    imagePath: './assets/cases/CIV-002.png',
     category: '민법총칙',
     title: '홧김에 낸 사직서의 운명',
     imageScene:
@@ -158,6 +160,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-003',
     caseNumber: 'No. 003',
+    imagePath: './assets/cases/CIV-003.png',
     category: '민법총칙',
     title: '엄마 몰래 팔린 시계',
     imageScene:
@@ -217,6 +220,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-004',
     caseNumber: 'No. 004',
+    imagePath: './assets/cases/CIV-004.png',
     category: '민법총칙',
     title: '편지 한 통 보내고 8개월',
     imageScene: '우체통에 넣은 내용증명 봉투와 8개월 넘게 달력이 넘어간 책상',
@@ -275,6 +279,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-005',
     caseNumber: 'No. 005',
+    imagePath: './assets/cases/CIV-005.png',
     category: '채권각론',
     title: '차 키 없는 판매자의 지연이자 요구',
     imageScene:
@@ -334,6 +339,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-006',
     caseNumber: 'No. 006',
+    imagePath: './assets/cases/CIV-006.png',
     category: '민법총칙',
     title: '서류만 넘긴 집을 사 버린 새 주인',
     imageScene:
@@ -393,6 +399,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-007',
     caseNumber: 'No. 007',
+    imagePath: './assets/cases/CIV-007.png',
     category: '민법총칙',
     title: '중개인의 거짓말과 몰랐던 집주인',
     imageScene:
@@ -452,6 +459,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-008',
     caseNumber: 'No. 008',
+    imagePath: './assets/cases/CIV-008.png',
     category: '민법총칙',
     title: '주민등록증을 고쳐 온 17살 구매자',
     imageScene:
@@ -511,6 +519,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-009',
     caseNumber: 'No. 009',
+    imagePath: './assets/cases/CIV-009.png',
     category: '민법총칙',
     title: '전세만 맡겼는데 집을 팔아 버린 동생',
     imageScene:
@@ -570,6 +579,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-010',
     caseNumber: 'No. 010',
+    imagePath: './assets/cases/CIV-010.png',
     category: '민법총칙',
     title: '목표 달성 직전에 문을 닫아 버린 회사',
     imageScene:
@@ -629,6 +639,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-011',
     caseNumber: 'No. 011',
+    imagePath: './assets/cases/CIV-011.png',
     category: '민법총칙',
     title: '오래된 빚 중 10만 원만 먼저 갚은 날',
     imageScene:
@@ -688,6 +699,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-012',
     caseNumber: 'No. 012',
+    imagePath: './assets/cases/CIV-012.png',
     category: '채권총론',
     title: '배송 전날 태풍에 부서진 맞춤 가구',
     imageScene:
@@ -747,6 +759,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-013',
     caseNumber: 'No. 013',
+    imagePath: './assets/cases/CIV-013.png',
     category: '채권총론',
     title: '배달 왔는데 문을 안 열어 준 구매자',
     imageScene:
@@ -806,6 +819,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-014',
     caseNumber: 'No. 014',
+    imagePath: './assets/cases/CIV-014.png',
     category: '채권총론',
     title: '새로 넘겨받은 사람만 보낸 통보 편지',
     imageScene:
@@ -865,6 +879,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-015',
     caseNumber: 'No. 015',
+    imagePath: './assets/cases/CIV-015.png',
     category: '채권총론',
     title: '친구 빚을 대신 갚으라는 독촉',
     imageScene:
@@ -924,6 +939,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-016',
     caseNumber: 'No. 016',
+    imagePath: './assets/cases/CIV-016.png',
     category: '채권총론',
     title: '미리 정해 둔 위약금과 실제 손해의 차이',
     imageScene:
@@ -983,6 +999,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-017',
     caseNumber: 'No. 017',
+    imagePath: './assets/cases/CIV-017.png',
     category: '채권각론',
     title: '중도금 내기 전 마음이 바뀐 집주인',
     imageScene:
@@ -1042,6 +1059,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-018',
     caseNumber: 'No. 018',
+    imagePath: './assets/cases/CIV-018.png',
     category: '채권각론',
     title: '화면에 줄이 간 걸 알고 산 중고 TV',
     imageScene:
@@ -1101,6 +1119,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-019',
     caseNumber: 'No. 019',
+    imagePath: './assets/cases/CIV-019.png',
     category: '채권각론',
     title: '한겨울에 고장 난 원룸 보일러 수리비',
     imageScene:
@@ -1160,6 +1179,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-020',
     caseNumber: 'No. 020',
+    imagePath: './assets/cases/CIV-020.png',
     category: '채권각론',
     title: '배달 중 사고를 낸 직원과 회사의 책임',
     imageScene:
@@ -1219,6 +1239,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-021',
     caseNumber: 'No. 021',
+    imagePath: './assets/cases/CIV-021.png',
     category: '민법총칙',
     title: '10년 넘게 괜찮다더니 갑자기 철거 요구',
     imageScene:
@@ -1278,6 +1299,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-022',
     caseNumber: 'No. 022',
+    imagePath: './assets/cases/CIV-022.png',
     category: '민법총칙',
     title: '이미 팔린 땅을 부추겨 가로챈 두 번째 구매자',
     imageScene:
@@ -1337,6 +1359,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-023',
     caseNumber: 'No. 023',
+    imagePath: './assets/cases/CIV-023.png',
     category: '민법총칙',
     title: '회원 회의 없이 팔아 버린 동호회 회관',
     imageScene:
@@ -1396,6 +1419,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-024',
     caseNumber: 'No. 024',
+    imagePath: './assets/cases/CIV-024.png',
     category: '채권총론',
     title: '배송이 늦어 무산된 비밀 VIP 행사',
     imageScene:
@@ -1455,6 +1479,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-025',
     caseNumber: 'No. 025',
+    imagePath: './assets/cases/CIV-025.png',
     category: '채권총론',
     title: '유일한 아파트를 친척에게 헐값에 넘긴 빚쟁이',
     imageScene:
@@ -1514,6 +1539,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-026',
     caseNumber: 'No. 026',
+    imagePath: './assets/cases/CIV-026.png',
     category: '채권총론',
     title: '둘이 함께 진 빚, 한 명만 봐주었을 때',
     imageScene:
@@ -1573,6 +1599,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-027',
     caseNumber: 'No. 027',
+    imagePath: './assets/cases/CIV-027.png',
     category: '채권총론',
     title: '친구 빚을 대신 갚아 준 뒤 남은 아파트 담보',
     imageScene:
@@ -1632,6 +1659,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-028',
     caseNumber: 'No. 028',
+    imagePath: './assets/cases/CIV-028.png',
     category: '채권총론',
     title: '일부러 때려 놓고 "예전 빚이랑 퉁치자"',
     imageScene:
@@ -1691,6 +1719,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-029',
     caseNumber: 'No. 029',
+    imagePath: './assets/cases/CIV-029.png',
     category: '채권총론',
     title: '재산이 넉넉한 빚쟁이 대신 나선 채권자',
     imageScene:
@@ -1750,6 +1779,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-030',
     caseNumber: 'No. 030',
+    imagePath: './assets/cases/CIV-030.png',
     category: '채권각론',
     title: '납기일 하루 지나자마자 보낸 거래 파기 통보',
     imageScene:
@@ -1809,6 +1839,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-031',
     caseNumber: 'No. 031',
+    imagePath: './assets/cases/CIV-031.png',
     category: '채권각론',
     title: '벽지가 크게 들뜬 인테리어 공사와 잔금',
     imageScene:
@@ -1868,6 +1899,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-032',
     caseNumber: 'No. 032',
+    imagePath: './assets/cases/CIV-032.png',
     category: '채권각론',
     title: '친구 3명이 동업하다 생긴 거래처 빚',
     imageScene:
@@ -1927,6 +1959,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-033',
     caseNumber: 'No. 033',
+    imagePath: './assets/cases/CIV-033.png',
     category: '채권각론',
     title: '계좌에 잘못 들어온 300만 원, 알고 쓴 경우와 모르고 쓴 경우',
     imageScene:
@@ -1986,6 +2019,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-034',
     caseNumber: 'No. 034',
+    imagePath: './assets/cases/CIV-034.png',
     category: '채권각론',
     title: '두 운전자가 함께 낸 사고, 한 명에게 전액 요구',
     imageScene:
@@ -2045,6 +2079,7 @@ export const CIVIL_CASES: readonly CivilCase[] = [
   {
     id: 'case-035',
     caseNumber: 'No. 035',
+    imagePath: './assets/cases/CIV-035.png',
     category: '채권각론',
     title: '아들이 "받겠다"고 답한 뒤 바꾼 계약 내용',
     imageScene:
